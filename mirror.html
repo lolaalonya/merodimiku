@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fog Mirror</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@700&display=swap">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #c9c6da; font-family: system-ui, sans-serif; }
+  #mirror { position: fixed; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+  video, canvas, #fog { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* The blurry camera underneath */
+  video { object-fit: cover; transform: scale(-1.12, 1.12); filter: blur(18px) saturate(0.8); }
+  /* The milky fog colour. Change these to restyle it */
+  #fog { background: linear-gradient(160deg, rgba(235,236,248,.55), rgba(205,198,225,.50) 60%, rgba(228,205,222,.55)); }
+
+  #controls {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(20px + env(safe-area-inset-bottom));
+    display: none; align-items: center; gap: 12px; padding: 10px 18px;
+    background: rgba(60,55,75,.45); border-radius: 999px; color: white; white-space: nowrap;
+  }
+  input[type=range] { width: 130px; accent-color: white; }
+  button { font: inherit; border: 0; border-radius: 999px; cursor: pointer; }
+  #refog { background: rgba(255,255,255,.22); color: white; padding: 6px 14px; }
+
+  #start {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px; padding: 24px;
+    text-align: center; color: #4b405f;
+  }
+  h1 { font-family: "Snell Roundhand", "Dancing Script", cursive; font-size: 3rem; }
+  #open { background: #4b405f; color: white; padding: 14px 28px; font-size: 1.05rem; }
+</style>
+</head>
+<body>
+
+<div id="mirror">
+  <video id="cam" autoplay muted playsinline></video>
+  <div id="fog"></div>
+  <canvas id="wipe"></canvas>
+</div>
+
+<div id="start">
+  <h1>write me something</h1>
+  <p id="msg">Turn on your camera, then draw on the fog with your finger.</p>
+  <button id="open">Open the mirror</button>
+</div>
+
+<div id="controls">
+  <span>&#10022;</span>
+  <input id="size" type="range" min="10" max="70" value="28" aria-label="Brush size">
+  <button id="refog">Re-fog</button>
+</div>
+
+<script>
+  const HOLD = 20000;  // how long writing stays clear (milliseconds)
+  const FADE = 6000;   // how long the fog takes to creep back
+
+  const video = document.getElementById('cam');
+  const canvas = document.getElementById('wipe');
+  const ctx = canvas.getContext('2d');
+  const mirror = document.getElementById('mirror');
+  const size = document.getElementById('size');
+  const msg = document.getElementById('msg');
+
+  let strokes = [];
+  const active = new Map();   // strokes being drawn right now
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = canvas.clientWidth * dpr;
+    canvas.height = canvas.clientHeight * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  document.getElementById('open').onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      video.srcObject = stream;
+      await video.play();
+      document.getElementById('start').style.display = 'none';
+      document.getElementById('controls').style.display = 'flex';
+      resize();
+    } catch (err) {
+      msg.textContent = "Couldn't open the camera. Allow camera access, and open this page in Safari or Chrome.";
+    }
+  };
+
+  mirror.addEventListener('pointerdown', e => {
+    const stroke = { width: Number(size.value), points: [[e.clientX, e.clientY]], ended: null };
+    strokes.push(stroke);
+    active.set(e.pointerId, stroke);
+    mirror.setPointerCapture(e.pointerId);
+  });
+  mirror.addEventListener('pointermove', e => {
+    const stroke = active.get(e.pointerId);
+    if (stroke) stroke.points.push([e.clientX, e.clientY]);
+  });
+  function finish(e) {
+    const stroke = active.get(e.pointerId);
+    if (stroke) stroke.ended = performance.now();
+    active.delete(e.pointerId);
+  }
+  mirror.addEventListener('pointerup', finish);
+  mirror.addEventListener('pointercancel', finish);
+
+  document.getElementById('refog').onclick = () => { strokes = []; active.clear(); };
+
+  function trace(points) {
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length - 1; i++) {
+      const [x, y] = points[i], [nx, ny] = points[i + 1];
+      ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+    }
+    const last = points[points.length - 1];
+    ctx.lineTo(last[0] + 0.1, last[1]);
+    ctx.stroke();
+  }
+
+  function frame(now) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, w, h);
+
+    const alphaOf = s => s.ended === null ? 1 : Math.max(0, Math.min(1, 1 - (now - s.ended - HOLD) / FADE));
+    strokes = strokes.filter(s => alphaOf(s) > 0);
+
+    // 1. Paint the shape of the writing
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#000';
+    for (const s of strokes) {
+      const a = alphaOf(s);
+      ctx.globalAlpha = a * 0.35; ctx.lineWidth = s.width * 1.3; trace(s.points);  // soft edge
+      ctx.globalAlpha = a;        ctx.lineWidth = s.width;       trace(s.points);  // clear centre
+    }
+
+    // 2. Fill only that shape with the sharp camera image
+    if (strokes.length && video.videoWidth) {
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-in';
+      const scale = Math.max(w / video.videoWidth, h / video.videoHeight) * 1.12;  // matches the video zoom
+      const dw = video.videoWidth * scale, dh = video.videoHeight * scale;
+      ctx.save();
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      ctx.restore();
+    } else if (strokes.length) {
+      ctx.clearRect(0, 0, w, h);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
